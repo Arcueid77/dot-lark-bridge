@@ -4,6 +4,7 @@ import { FEISHU_ORIGIN, replyUuid } from './lark.js';
 import { cardDocument,choiceCardDocument } from './reply-renderer.js';
 import { MAX_ATTACHMENT_BYTES } from './interaction-policy.js';
 import {opusAudio} from './media-process.js';
+import {FINAL_REACTION_TYPES} from './reaction-emoji.js';
 import {parseMessageContent} from './message-content.js';
 
 const segment = value => encodeURIComponent(string(value,256));
@@ -34,6 +35,13 @@ export function createInteractionsApi(config, send, sender, clock = Date.now) {
       return parsed?.text??null;
     },
     async addTyping(message,authorize){const data=await request(`im/v1/messages/${segment(message.id)}/reactions`,{reaction_type:{emoji_type:'Typing'}},{authorize});return string(data.reaction_id,256);},
+    async replyReaction(message,emoji,authorize){
+      if(!Object.hasOwn(FINAL_REACTION_TYPES,emoji))throw new BridgeError('Invalid Feishu reaction');
+      const data=await request(`im/v1/messages/${segment(message.id)}/reactions`,{reaction_type:{emoji_type:FINAL_REACTION_TYPES[emoji]}},{authorize});
+      try{return string(data.reaction_id,256);}catch{
+        throw new BridgeError('Feishu reaction acknowledgement unknown',{uncertain:true});
+      }
+    },
     async removeTyping(message,reactionId,authorize){await request(`im/v1/messages/${segment(message.id)}/reactions/${segment(reactionId)}`,undefined,{authorize,method:'DELETE',missing:true});},
     async findTyping(message,authorize){
       let pageToken;

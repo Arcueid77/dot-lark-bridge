@@ -15,6 +15,7 @@ import { webhookHeaders, webhookKey } from './signatures.js';
 import { destinationUrl, callbackTransportStatus, TRANSPORT_ERROR_CODES } from './network.js';
 import { Store } from './store.js';
 import { createLarkSender } from './lark.js';
+import { createCloudDocReader } from './cloud-doc.js';
 import { larkToolDefinitions, larkEventArguments, larkEventPayload, validateLarkArguments, LARK_TOOL_NAMES } from './tunnel-contract.js';
 import { MAX_REPLY_TEXT, routeAllowed } from './interaction-policy.js';
 import { conversationReference, messageContext } from './conversation-store.js';
@@ -40,6 +41,7 @@ export class Bridge {
     assertCallbackMode(config);
     this.config = config; this.clock = clock; this.send = send; this.store = store ?? new Store(config);
     this.sendLark = createLarkSender(config, send, clock);
+    this.cloudDocs = createCloudDocReader(send, this.sendLark, {clock});
     this.choices=new SourceChoices({db:this.store.db,seal:(v,a)=>this.store.vault.seal(v,a),open:(v,a)=>this.store.vault.open(v,a),clock,
       authorize:id=>this.authorizeStoredMessage(id,this.config.principal,this.clock())});
     this.uploads=new SourceUploads({channel:'lark',db:this.store.db,seal:(v,a)=>this.store.vault.seal(v,a),open:(v,a)=>this.store.vault.open(v,a),clock,
@@ -301,6 +303,21 @@ export class Bridge {
         if(LARK_TOOL_NAMES.has(params.name)){
           let args;try{args=validateLarkArguments(params.name,params.arguments);}catch{throw new BridgeError('Invalid Lark tool arguments');}
           const message=this.authorizeStoredMessage(args.message_id,principal.id,this.clock());
+          if (params.name === 'read_lark_cloud_doc') {
+            const authorize = () => {
+              if (this.config.interaction?.cloudDocs !== true) throw new BridgeError('Feishu cloud document reading is disabled', {code:-32012});
+              const source = this.authorizeStoredMessage(args.message_id, principal.id, this.clock());
+              if (!this.management.ownerPrivate(source)) throw new BridgeError('Owner private source required', {code:-32012});
+              return source;
+            };
+            return toolResult({message_id:message.id,...await this.cloudDocs.read({url:args.document_url,authorize})});
+          }
+          if (params.name === 'reply_lark_reaction' || params.name === 'complete_lark_feedback') {
+            if (this.config.interaction?.reactions !== true || !this.management.ownerPrivate(message)) throw new BridgeError('Owner private reactions are disabled or unauthorized', {code:-32012});
+            return toolResult(params.name === 'reply_lark_reaction'
+              ? this.interactions.queueReaction(message,args.emoji)
+              : this.interactions.completeCoveredFeedback(message,args.covered_message_ids));
+          }
           if(params.name==='begin_lark_reply'){
             const result = this.interactions.begin(message);
             if (message.expires > this.clock()) this.tasks.begin(message.id);
@@ -398,6 +415,7 @@ export class Bridge {
         if(plan?.payload){
           const value=this.store.vault.open(plan.payload,`reply-details:${message.id}`);
           if(value.kind==='choices')await this.interactions.runChoices(job,value);
+          else if(value.kind==='reaction')await this.interactions.runReaction(job,value);
           else await this.interactions.runMedia(job,value);
         }
         else if(this.interactions.stream(message.id)){

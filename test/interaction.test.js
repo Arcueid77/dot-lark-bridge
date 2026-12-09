@@ -358,3 +358,54 @@ test('unknown reaction acknowledgement reconciles only this app across pages and
   await f.subscribe();await f.receive('reaction-reconcile');await f.app.bridge.interactions.tickFeedback();f.advance(5001);await f.app.bridge.interactions.tickFeedback();
   assert.equal(add,1);assert.equal(lists,2);await f.app.bridge.tick();await f.tool('reply_to_lark',{message_id:'reaction-reconcile',text:'完成'});await f.app.bridge.tick();f.advance(5001);await f.app.bridge.interactions.tickFeedback();assert.equal(f.calls.deletes.length,1);
 });
+
+test('emoji reply acknowledges the exact private source, deletes Typing, and does not send a bubble',async t=>{
+  const emojis=[];
+  const f=await setup(t,[],{send:async(url,request)=>{
+    if(url.endsWith('/reactions')&&request.method==='POST')emojis.push(JSON.parse(request.body).reaction_type.emoji_type);
+  }});
+  await f.subscribe();await f.receive('om_emoji');await f.app.bridge.interactions.tickFeedback();await f.app.bridge.tick();
+  const args={message_id:'om_emoji',emoji:'heart'};
+  assert.equal((await f.tool('reply_lark_reaction',{...args,emoji:'Typing'})).status,400);
+  assert.equal((await f.tool('reply_lark_reaction',args)).status,200);
+  await f.app.bridge.tick();
+  assert.equal((await f.tool('reply_lark_reaction',args)).status,200);
+  f.advance(5001);await f.app.bridge.interactions.tickFeedback();
+  assert.deepEqual(emojis,['Typing','HEART']);
+  assert.equal(f.calls.deletes.length,1);assert.match(f.calls.deletes[0],/om_emoji/);
+  assert.equal(f.calls.replies.length,0);
+  assert.equal(f.app.bridge.store.message('om_emoji').outbound_id,null);
+});
+
+test('emoji reply with a lost provider acknowledgement is not replayed',async t=>{
+  let adds=0;
+  const f=await setup(t,[],{send:async(url,request)=>{
+    if(url.endsWith('/reactions')&&request.method==='POST'&&JSON.parse(request.body).reaction_type.emoji_type==='DONE'){
+      adds++;throw new Error('fixture lost reaction ACK');
+    }
+  }});
+  await f.subscribe();await f.receive('om_lost');await f.app.bridge.tick();
+  const args={message_id:'om_lost',emoji:'check'};
+  assert.equal((await f.tool('reply_lark_reaction',args)).status,200);
+  await f.app.bridge.tick();await f.tool('reply_lark_reaction',args);f.advance(5001);await f.app.bridge.tick();
+  assert.equal(adds,1);
+  assert.equal(f.app.bridge.store.replyStatus(args.message_id).status,'uncertain');
+});
+
+test('a delivered anchor completes earlier Typing feedback atomically without separate replies',async t=>{
+  const f=await setup(t);
+  await f.subscribe();await f.receive('om_earlier');await f.app.bridge.interactions.tickFeedback();await f.app.bridge.tick();
+  f.advance(1);await f.receive('om_anchor');await f.app.bridge.tick();
+  const args={message_id:'om_anchor',covered_message_ids:['om_earlier']};
+  assert.equal((await f.tool('complete_lark_feedback',args)).status,400);
+  await f.tool('reply_to_lark',{message_id:'om_anchor',text:'一起回复'});await f.app.bridge.tick();
+  f.advance(1);await f.receive('om_newer');await f.app.bridge.tick();
+  assert.equal((await f.tool('complete_lark_feedback',{...args,covered_message_ids:['om_earlier','om_newer']})).status,400);
+  assert.equal(f.app.bridge.store.get('SELECT covered_by FROM feedback WHERE message_id=?','om_earlier').covered_by,null);
+  assert.equal((await f.tool('complete_lark_feedback',args)).status,200);
+  assert.equal((await f.tool('complete_lark_feedback',args)).status,200);
+  for(let i=0;i<3;i++)await f.app.bridge.interactions.tickFeedback();
+  assert.ok(f.calls.deletes.some(url=>url.includes('/om_earlier/reactions/')));
+  assert.equal(f.calls.deletes.some(url=>url.includes('/om_newer/reactions/')),false);
+  assert.equal(f.calls.replies.length,1);
+});

@@ -1,3 +1,4 @@
+import {REACTION_EMOJIS} from './reaction-emoji.js';
 import { randomUUID } from 'node:crypto';
 import { BridgeError, hash, plainText } from './common.js';
 import { MAX_REPLY_TEXT, routeAllowed } from './interaction-policy.js';
@@ -21,7 +22,12 @@ export function finalizeStream(store,id,text,now) {
 }
 
 export class InteractionState {
-  constructor(bridge){this.bridge=bridge;this.store=bridge.store;this.config=bridge.config;this.clock=bridge.clock;this.api=createInteractionsApi(this.config,bridge.send,bridge.sendLark,this.clock);this.feedbackRunning=false;this.currentFeedback=null;}
+  constructor(bridge){this.bridge=bridge;this.store=bridge.store;this.config=bridge.config;this.clock=bridge.clock;this.api=createInteractionsApi(this.config,bridge.send,bridge.sendLark,this.clock);this.feedbackRunning=false;this.currentFeedback=null;
+    // Persist coverage independently from a possibly in-flight feedback lease.
+    if(!this.store.all('PRAGMA table_info(feedback)').some(x=>x.name==='covered_by')){
+      this.store.db.exec('ALTER TABLE feedback ADD COLUMN covered_by TEXT');
+    }
+  }
   stream(id){const row=this.store.get('SELECT * FROM reply_streams WHERE message_id=?',id);return row?{...row,...this.store.vault.open(row.payload,`stream:${id}`)}:null;}
   updateStream(id,fn){return this.store.tx(()=>{const row=this.stream(id);if(!row)throw new BridgeError('Reply card unavailable');fn(row);const payload={cardId:row.cardId,outboundId:row.outboundId,text:row.text,final:row.final,phase:row.phase,modelStarted:row.modelStarted??false,apiSequence:row.apiSequence??0};this.store.run('UPDATE reply_streams SET payload=?,state=?,sequence=?,applied_sequence=? WHERE message_id=?',this.store.vault.seal(payload,`stream:${id}`),row.state,row.sequence,row.applied_sequence,id);return row;});}
   nextCardSequence(id){return this.updateStream(id,row=>{row.apiSequence=(row.apiSequence??0)+1;}).apiSequence;}
@@ -125,6 +131,61 @@ export class InteractionState {
     }
     return outboundId;
   }
+  ownerReactionSource(id,now){
+    const message=this.bridge.authorizeStoredMessage(id,this.config.principal,now);
+    if(!this.config.interaction?.reactions||!this.bridge.management.ownerPrivate(message)||
+       message.tenant_key!==this.config.tenantKey||message.expires<=now||!/^om_[A-Za-z0-9]+$/.test(message.id)){
+      throw new BridgeError('Reaction is available only for a current owner private message',{code:-32012});
+    }
+    return message;
+  }
+  queueReaction(message,emoji){
+    const now=this.clock(),source=this.ownerReactionSource(message.id,now);
+    if(!REACTION_EMOJIS.includes(emoji))throw new BridgeError('Invalid Feishu reaction');
+    if(this.stream(source.id))throw new BridgeError('A reply card already exists for this message');
+    return this.store.queueReply(source.id,'[表情回复]',this.config.principal,now,{kind:'reaction',emoji});
+  }
+  async runReaction(job,plan){
+    const authorize=()=>{
+      this.bridge.authorizeJob(job);
+      this.ownerReactionSource(job.message_id,this.clock());
+      if(this.stream(job.message_id))throw new BridgeError('A reply card already exists for this message');
+    };
+    authorize();
+    await this.api.replyReaction(this.store.message(job.message_id),plan.emoji,authorize);
+    // The positive acknowledgement is durable, but a reaction is not a new
+    // outbound message that can be quoted or used as a choice prompt.
+    this.store.recordReplyAck(job,null);
+  }
+  completeCoveredFeedback(message,ids){
+    if(!Array.isArray(ids)||ids.length<1||ids.length>10||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'||id===message.id)){
+      throw new BridgeError('Invalid covered message IDs');
+    }
+    const now=this.clock(),source=this.ownerReactionSource(message.id,now);
+    return this.store.tx(()=>{
+      if(this.store.get("SELECT state FROM jobs WHERE id=? AND kind='reply'",`reply:${source.id}`)?.state!=='sent'||!source.outbound_id){
+        throw new BridgeError('A delivered source reply is required');
+      }
+      const order=id=>this.store.get('SELECT rowid AS ordinal FROM messages WHERE id=?',id)?.ordinal;
+      const sourceMs=Date.parse(source.occurred_at),sourceOrder=order(source.id);
+      if(!Number.isFinite(sourceMs)||!sourceOrder)throw new BridgeError('Source message ordering unavailable');
+      const targets=ids.map(id=>{
+        const older=this.ownerReactionSource(id,now),olderMs=Date.parse(older.occurred_at);
+        const sameRoute=['owner','principal','tenant_key','chat_id','chat_type','subscription_id','generation'].every(key=>older[key]===source[key]);
+        if(!sameRoute||!Number.isFinite(olderMs)||olderMs>sourceMs||sourceMs-olderMs>300000||
+           (olderMs===sourceMs&&!(order(id)<sourceOrder))||
+           this.store.get("SELECT id FROM jobs WHERE id=? AND kind='reply'",`reply:${id}`)||
+           this.stream(id))throw new BridgeError('Covered message is outside this reply batch',{code:-32012});
+        const feedback=this.store.get('SELECT covered_by FROM feedback WHERE message_id=?',id);
+        if(feedback?.covered_by&&feedback.covered_by!==source.id)throw new BridgeError('Message already covered by another reply');
+        return {id,feedback};
+      });
+      for(const {id,feedback} of targets)if(feedback&&!feedback.covered_by){
+        this.store.run("UPDATE feedback SET covered_by=?,next_at=CASE WHEN state='working' THEN next_at ELSE ? END WHERE message_id=?",source.id,now,id);
+      }
+      return {message_id:source.id,state:'queued',covered_count:targets.filter(target=>target.feedback).length};
+    });
+  }
   authorizeIndicator(message,remove=false){
     if(message.principal!==this.config.principal||!routeAllowed(this.config,message))throw new BridgeError('Indicator scope revoked',{code:-32012});
     if(!remove){const sub=this.store.subscription(message.subscription_id);if(!sub?.active||sub.expires<=this.clock()||message.expires<=this.clock()||sub.generation!==message.generation)throw new BridgeError('Indicator scope inactive',{code:-32012});}
@@ -137,7 +198,7 @@ export class InteractionState {
       const row=this.store.get("SELECT * FROM feedback WHERE state IN ('pending','active','uncertain') AND next_at<=? ORDER BY next_at,rowid LIMIT 1",now);if(!row)return;
       const message=this.store.message(row.message_id);if(!message)return;
       const status=this.store.replyStatus(message.id).status,event=this.store.get("SELECT state FROM jobs WHERE kind='event' AND message_id=?",message.id)?.state;
-      const terminalCondition=TERMINAL.has(status)||['dead','uncertain','cancelled','expired'].includes(event)||message.expires<=now||!this.store.activeSubscription(now)||!this.config.interaction?.enabled;
+      const terminalCondition=!!row.covered_by||TERMINAL.has(status)||['dead','uncertain','cancelled','expired'].includes(event)||message.expires<=now||!this.store.activeSubscription(now)||!this.config.interaction?.enabled;
       const remove=terminalCondition||!this.config.interaction?.reactions;
       const data=this.store.vault.open(row.payload,`feedback:${message.id}`);if(row.state==='uncertain')data.uncertain=true;
       const token=randomUUID();this.store.run("UPDATE feedback SET state='working',lease_until=?,lease_token=?,attempts=attempts+1 WHERE message_id=?",now+60000,token,message.id);
@@ -145,7 +206,7 @@ export class InteractionState {
         const authorize=()=>this.authorizeIndicator(message,remove);
         authorize();
         const stream=this.stream(message.id);
-        if(terminalCondition&&stream?.cardId&&stream.outboundId&&stream.state!=='complete'){
+        if(!row.covered_by&&terminalCondition&&stream?.cardId&&stream.outboundId&&stream.state!=='complete'){
           const terminal=status==='sent'?'complete':status==='uncertain'||event==='uncertain'?'uncertain':message.expires<=now?'expired':status==='cancelled'||event==='cancelled'||!this.store.activeSubscription(now)||!this.config.interaction?.enabled?'cancelled':'failed';
           const label={complete:'已完成。',uncertain:'发送结果不确定，请勿重发。',expired:'未能在处理期限内完成，请重新发送一条新消息。',cancelled:'处理已取消。',failed:'处理失败，请发送一条新消息重试。'}[terminal];
           try{

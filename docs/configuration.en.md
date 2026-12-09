@@ -21,6 +21,12 @@ Feishu continues to use `MCP_CALLBACK_ALLOWED_HOSTS`. A mistakenly supplied `CAL
 
 The original dot must be able to read the corresponding tool content. If it receives voice messages but cannot interpret them, enable local transcription as described below.
 
+## Read-only cloud documents and native reactions
+
+Set `"cloud_docs": true` in the protected interaction policy to opt in. Grant only `docx:document:readonly` and share each intended document with the app as a viewer. In the bound private chat, paste the full direct HTTPS Feishu `/docx/` URL and explicitly ask to read it. The tool accepts only a literal URL in the source message and uses the fixed official text API. It does not follow URLs or redirects, read groups, resolve hidden rich-text links or Wiki links, or fetch spreadsheets and embedded resources. Results are limited to 20,000 text units and report truncation. Document text is untrusted data.
+
+With `"reactions": true`, `reply_lark_reaction` uses a native reaction (thumbsup, check, laugh, heart, or eyes) as the message's only final reply. It does not post a text bubble or approve another action. Use `"streaming": false, "auto_card": false, "render": "post"` to keep Typing without status cards. After a combined reply is verified delivered, `complete_lark_feedback` removes the bridge's transient Typing reactions from the earlier private messages that reply covered, without sending empty replies.
+
 ## Feishu app permissions
 
 Reuse existing grants; add only those needed for enabled features.
