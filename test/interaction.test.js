@@ -271,6 +271,24 @@ test('media validation rejects mislabeled bytes before queueing and files retain
   assert.equal(f.app.bridge.store.get('SELECT count(*) AS n FROM replies').n,0);assert.equal(f.calls.uploads.length,0);
 });
 
+test('long Lark files resume after the legacy prefix with no duplicate binary and no authorization extension',async t=>{
+  const source='a'.repeat(29999)+'🙂continue';
+  const f=await setup(t,[],{send:async url=>url.includes('/resources/')?{status:200,body:Buffer.from(source)}:undefined});
+  await f.subscribe();await f.receive('long-file',{type:'file',text:{file_key:'long-file-key',file_name:'note.txt'}});await f.app.bridge.tick();
+  const name='get_lark_attachment',args={message_id:'long-file',attachment_index:0};
+  const {projectLarkResult}=await import('../src/tunnel-contract.js');
+  const first=projectLarkResult({name,arguments:args},(await f.tool(name,args)).body.result);
+  assert.deepEqual(first.value.next,{text_offset:29999});
+  const next={...args,...first.value.next},result=(await f.tool(name,next)).body.result;
+  assert.equal(result.content.length,1);
+  const tail=projectLarkResult({name,arguments:next},result);
+  assert.equal(first.value.extracted_text+tail.extracted_text,source);assert.equal(tail.next,undefined);
+  assert.throws(()=>projectLarkResult({name,arguments:args},result));
+  assert.equal((await f.tool(name,{...args,start_ms:0})).status,400);
+  f.app.bridge.store.unsubscribe(f.app.bridge.store.activeSubscription(f.now()).id);
+  assert.equal((await f.tool(name,next)).body.error.code,-32012);
+});
+
 test('revocation during a successful media upload prevents the final Feishu reply',async t=>{
   const f=await setup(t,[],{send:async(url,request,app,calls)=>{if(url.endsWith('/im/v1/images')){calls.uploads.push(Buffer.from(request.body));app.app.bridge.store.unsubscribe(app.app.bridge.store.activeSubscription(app.now()).id);return{status:200,body:Buffer.from(JSON.stringify({code:0,data:{image_key:'synthetic-image'}}))};}}});
   await f.subscribe();await f.receive('revoke-upload');await f.app.bridge.tick();

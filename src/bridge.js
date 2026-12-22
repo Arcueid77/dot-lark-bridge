@@ -1,3 +1,4 @@
+import {attachmentRange,isRange} from '@dot-bridge/core/channels/attachment-range.js';
 import {legacyExperienceStatus} from '@dot-bridge/core/channels/legacy-experience-status.js';
 import {LegacyManagement} from '@dot-bridge/core/channels/legacy-management.js';
 import {TaskLedger,isTaskTool} from '@dot-bridge/core/channels/tasks.js';
@@ -311,10 +312,12 @@ export class Bridge {
           if(params.name==='get_lark_attachment'){
             const deadline=Date.now()+40000;
             const authorize=()=>this.authorizeStoredMessage(message.id,principal.id,this.clock());
+            const range=attachmentRange(args,message.attachments[args.attachment_index]?.type);
             const media=await this.interactions.api.attachment(message,args.attachment_index,authorize);
             try{
-              authorize();const extracted=media.item.type==='file'?await readableFile(media.bytes,media.mime):media.item.type==='audio'?await transcribeAudio(media.bytes,{authorize,deadline}):{};authorize();
+              authorize();const extracted=media.item.type==='file'?await readableFile(media.bytes,media.mime,{authorize,deadline,range}):media.item.type==='audio'?await transcribeAudio(media.bytes,{authorize,deadline,range}):{};authorize();
               const value={message_id:message.id,attachment_index:args.attachment_index,type:media.item.type,name:media.item.name,mime_type:media.mime,size:media.bytes.length,...extracted};
+              if(isRange(range))return toolResult(value);
               const data=media.bytes.toString('base64');
               const content=media.item.type==='image'?{type:'image',mimeType:media.mime,data}:media.item.type==='audio'?{type:'audio',mimeType:media.mime,data}:{type:'resource',resource:{uri:`lark-attachment:${hash(`${message.id}:${args.attachment_index}`).slice(0,32)}`,mimeType:media.mime,blob:data}};
               return {isError:false,structuredContent:value,content:[{type:'text',text:JSON.stringify(value)},content]};
