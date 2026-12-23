@@ -9,6 +9,8 @@
 
 收到 TXT、Markdown、JSON、CSV 等文本附件时，dot 会同时得到可阅读的文字摘录；支持 UTF-8 和带标记的 UTF-16。过长时明确标记为截断，原文件仍然保留。需要把收到的附件发回原会话时，可以使用按附件编号回发的工具，由桥直接读取文件。仍按本渠道的格式和大小限制处理。
 
+长附件可用 `get_lark_attachment` 续读。文本按 `text_offset` 读取，PDF 按页、Office 按 XML 部件读取。启用本地 Whisper 后，语音可按 `start_ms` 和 `duration_ms` 分段转写。保留原 `message_id` 和 `attachment_index`，将返回的 `next` 中的全部字段传给下一次调用。遇到授权过期或没有 `next` 时停止。
+
 ## 支持什么
 
 - 默认仅本人私聊纯文字，持久队列、去重和重启恢复。

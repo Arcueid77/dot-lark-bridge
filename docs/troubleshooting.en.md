@@ -35,6 +35,9 @@ Replace the Node path. Status reads queue counts without sending or decrypting t
 | Callback policy pending | Obtain the address from the original dot's real subscription flow and approve its exact host, never a guessed address or wildcard |
 | Callback transport pending | Check standard direct transport or an approved proxy with a supported adapter; no fake verification flag or required-proxy bypass |
 | Missing tools | Check registered router channels, live settings and the original plugin catalog; refresh that plugin while keeping the same dot |
+| Tool exists but continuation fails | Refresh the existing plugin, check `get_lark_attachment` for `page`, `text_offset` and `start_ms` and reuse the attachment index and all fields from `next` |
+| PDF has no text | As the Linux service account run `/usr/bin/python3 -I -B -c "import pypdf"`. Check the guard and the PDF text layer. Request another copy if access expired |
+| Silent audio window | Check `next` for a later window. Verify local Whisper, FFmpeg, the shared lock and the requested times |
 | Delivered event, no reply | Callback 2xx is asynchronous receipt. Inspect task execution, permissions, every batched message_id, read/reply calls and deadlines |
 | Growing pending queue | Check subscription, networking, rate and capacity limits; do not blindly add consumers |
 | uncertain | The provider ACK or interrupted send is uncertain. Retain it, inspect the owner's chat, never resend automatically or reset to pending |

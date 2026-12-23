@@ -2,7 +2,11 @@
 
 ## Current documentation baseline
 
-Component 0.7.1 consumes reviewed core 0.12.0. Metadata, `vendor/core-release.json` and the lockfile identify its source/artifact. Local checks on 2026-11-11 used Node 24.22.2: Windows passed 287 tests with 20 skips; Linux passed 304 with three skips. The two Linux ownership cases requiring root also passed in a separate run. Remote CI and real-account acceptance were not run for this batch.
+[DotBridge 0.11.0](https://github.com/Arcueid77/dot-bridge/blob/v0.11.0/components.lock.json) pins this provider at 0.9.0 and core at 0.15.0. Linux and Windows CI passed. See `package.json`, `vendor/core-release.json` and the lockfile for provenance. Owner chats and Feishu card updates have been verified. The 0.11.0 gateway, subscription and attachment schema were checked on a running server. Long document and voice continuation still need live chat tests.
+
+## Checks on 2026-11-11
+
+Local checks on 2026-11-11 used Node 24.22.2: Windows passed 287 tests with 20 skips; Linux passed 304 with three skips. The two Linux ownership cases requiring root also passed in a separate run.
 
 All durable database modes reuse core private-file checks for existing databases, sidecars, directory access, ownership and links, rejecting unsafe paths without changing old files. New regressions reproduced eight failures on previous Linux source and passed after the fix. The existing proxy upload fix is retained, with both 5 MiB files and images tested through the bounded official upload endpoint while preserving TLS, redirect rejection and revocation checks.
 

@@ -1,5 +1,6 @@
-# REVIEW TEMPLATE ONLY. Creating users, secret mounts, enabling a service and
-# exposing MCP need explicit main-thread authorization. No secrets included.
+# OAuth service example only. Secure MCP Tunnel uses scripts/run-tunnel-live.js
+# with --confirm-live-owner-bridge. See docs/deployment.md or docs/deployment.en.md
+# for the matching service, protected configuration and router.
 [Unit]
 Description=Owner-only Feishu MCP Events bridge
 After=network-online.target

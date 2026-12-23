@@ -2,7 +2,11 @@
 
 ## 当前文档基线 / Current documentation baseline
 
-组件 0.7.1 使用固定 core 0.12.0，版本和源 SHA 以 `package.json`、`vendor/core-release.json` 及锁文件为准。2026-11-11 本地 Node 24.22.2 检查通过：Windows 287 项测试通过、20 项跳过；Linux 304 项通过、3 项跳过，其中需要 root 的两项属主检查已另行运行通过。本轮尚未运行远程 CI 或真实账号验收。
+组件 0.9.0 与 core 0.15.0 已纳入 [DotBridge 0.11.0](https://github.com/Arcueid77/dot-bridge/blob/v0.11.0/components.lock.json)，Linux 和 Windows CI 通过。源码与构建包以 `package.json`、`vendor/core-release.json` 和锁文件为准。已有私聊往返和飞书卡片更新记录。 0.11.0 已核对运行网关、订阅和附件参数，长文档与语音续读待真实私聊复测。
+
+## 2026-11-11 验证记录
+
+2026-11-11 本地 Node 24.22.2 检查通过：Windows 287 项测试通过、20 项跳过；Linux 304 项通过、3 项跳过，其中需要 root 的两项属主检查已另行运行通过。
 
 所有持久数据库模式复用 core 私有文件检查，覆盖已有数据库、侧文件、目录权限、属主及链接；拒绝时不改旧文件。新增回归在旧 Linux 源码复现 8 个失败，修复后通过。已有代理上传修复继续沿用，并补测 5 MiB 文件和图片均走受限官方上传入口，保持 TLS、禁止重定向和撤销检查。
 

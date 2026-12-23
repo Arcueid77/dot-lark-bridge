@@ -9,6 +9,8 @@ Clone only this repository. A pinned `@dot-bridge/core` distribution is included
 
 Received attachments can be reused by their source-message index, without copying Base64 through the model. Platform format, size and media-configuration limits still apply. Plain UTF-8 and BOM-marked UTF-16 documents include bounded text excerpts; truncated excerpts are explicitly marked and the original file remains available.
 
+Use `get_lark_attachment` to read more text by `text_offset`, PDF pages or Office XML parts. With local Whisper enabled, use `start_ms` and `duration_ms` for audio. Keep the original `message_id` and `attachment_index` and pass every field from `next` into the next call. Stop when access expires or `next` is absent.
+
 ## Capabilities
 
 - Owner-only private text by default, with durable queues, deduplication and restart recovery.
