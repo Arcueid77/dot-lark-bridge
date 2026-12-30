@@ -23,7 +23,7 @@ import { InteractionState } from './interaction-state.js';
 import {readableFile} from './media-process.js';
 import {inspectLegacyRuntimeStatus,legacySubscriptionDiagnostics} from '@dot-bridge/core/channels/legacy-status.js';
 import {trackSubscriptionAttempt} from '@dot-bridge/core/channels/status.js';
-import {OwnerOutbox,isOutboundTool,OUTBOUND_INSTRUCTIONS} from '@dot-bridge/core/channels/outbound.js';
+import {OwnerOutbox,isOutboundTool,outboundIdFor,OUTBOUND_INSTRUCTIONS} from '@dot-bridge/core/channels/outbound.js';
 import {SourceUploads,isUploadTool} from '@dot-bridge/core/channels/uploads.js';
 import {SourceChoices,isChoiceTool,validateChoiceArguments} from '@dot-bridge/core/channels/choices.js';
 
@@ -42,7 +42,8 @@ export class Bridge {
     this.config = config; this.clock = clock; this.send = send; this.store = store ?? new Store(config);
     this.sendLark = createLarkSender(config, send, clock);
     this.choices=new SourceChoices({db:this.store.db,seal:(v,a)=>this.store.vault.seal(v,a),open:(v,a)=>this.store.vault.open(v,a),clock,
-      authorize:id=>this.authorizeStoredMessage(id,this.config.principal,this.clock())});
+      authorize:id=>this.authorizeStoredMessage(id,this.config.principal,this.clock()),
+      authorizeProactive:()=>{if(!this.bindingReady()||!this.store.activeSubscription(this.clock()))throw new BridgeError('Lark proactive choice authorization is unavailable',{code:-32012});}});
     this.uploads=new SourceUploads({channel:'lark',db:this.store.db,seal:(v,a)=>this.store.vault.seal(v,a),open:(v,a)=>this.store.vault.open(v,a),clock,
       authorize:id=>this.authorizeStoredMessage(id,this.config.principal,this.clock())});
     this.tasks = new TaskLedger({channel: 'lark', db: this.store.db,
@@ -56,7 +57,15 @@ export class Bridge {
     this.outbox=new OwnerOutbox({channel:'lark',db:this.store.db,seal:(v,a)=>this.store.vault.seal(v,a),open:(v,a)=>this.store.vault.open(v,a),enabled:config.outboundEnabled===true,clock,
       // The paired HTTP create API does not depend on the inbound socket or an
       // event subscription. Its real gateway state is reported separately.
-      available:()=>this.bindingReady(),send:args=>this.sendLark.sendOwnerMessage(args)});
+      available:()=>this.bindingReady(),send:args=>this.sendLark.sendOwnerMessage(args),
+      sendChoices:async({text,choices,presentation,idempotencyKey,authorize})=>{
+        if(!this.config.interaction?.enabled)throw new BridgeError('Interactive replies require the protected interaction policy',{code:-32012});
+        const cardId=await this.interactions.api.createChoiceCard({prompt:text,choices,presentation},authorize);
+        const messageId=await this.interactions.api.sendCard(this.config.ownerChatId,cardId,idempotencyKey,authorize);
+        return {id:messageId,conversationId:this.config.ownerChatId};
+      },
+      onChoicesSent:(outboundId,receipt)=>this.choices.bindPrompt('proactive:'+outboundId,receipt?.id),
+      onChoicesRejected:outboundId=>this.choices.revoke('proactive:'+outboundId)});
     this.interactions=new InteractionState(this);
     this.queue=new LegacyConversationQueue({store:this.store,policy:config.interaction?.queue,clock,ErrorType:BridgeError,
       key:message=>routeAllowed(config,message)?conversationReference(config,message):null,
@@ -103,6 +112,10 @@ export class Bridge {
   }
   async dispatchChoices() {
     await this.choices.dispatch(raw=>{
+      if(raw.replyContext?.choiceProactive){
+        const message={id:raw.id,sourceEventId:'choice:'+hash(raw.replyContext.choiceSourceId),owner:this.config.ownerOpenId,tenantKey:this.config.tenantKey,chatId:this.config.ownerChatId,chatType:'p2p',replyInThread:false,botMentioned:true,text:raw.text,attachments:[],timestamp:new Date(raw.timestamp).toISOString(),expires:raw.timestamp+this.config.replyTtlMs};
+        return this.store.ingest(message,'choice:'+hash(raw.replyContext.choiceSourceId),this.clock());
+      }
       const source=this.authorizeStoredMessage(raw.replyContext.choiceSourceId,this.config.principal,this.clock());
       const message={id:raw.id,sourceEventId:'choice:'+hash(raw.replyContext.choiceSourceId),owner:source.owner,tenantKey:source.tenant_key,chatId:source.chat_id,chatType:source.chat_type,replyInThread:source.reply_in_thread,botMentioned:true,text:raw.text,attachments:[],timestamp:new Date(raw.timestamp).toISOString(),expires:raw.timestamp+this.config.replyTtlMs};
       return this.store.ingest(message,'choice:'+hash(source.id),this.clock());
@@ -243,7 +256,17 @@ export class Bridge {
           }
         }
         if(isChoiceTool('lark',params.name)){
-          const args=validateChoiceArguments('lark',params.name,params.arguments),source=this.authorizeStoredMessage(args.message_id,principal.id,this.clock());
+          const args=validateChoiceArguments('lark',params.name,params.arguments);
+          if(params.name==='send_lark_choices'){
+            if(!this.config.interaction?.enabled)throw new BridgeError('Interactive replies require the protected interaction policy');
+            this.outbox.permit();
+            for(const choice of args.choices){if(choice.reminder){const current=this.outbox.call('get_lark_outbound',{outbound_id:choice.reminder.outbound_id});if(current.revision!==choice.reminder.expected_revision)throw new BridgeError('Reminder changed; refresh before offering controls',{code:-32013});}}
+            const outboundId=outboundIdFor('lark',args.idempotency_key);
+            const created=this.choices.createProactive(outboundId,{senderId:this.config.ownerOpenId,conversationId:this.config.ownerChatId,chatType:'p2p'},args,{mode:'native'});
+            try{return toolResult(this.outbox.enqueueChoices(args,created.plan,{expires:created.expires}));}
+            catch(error){if(created.created)this.choices.revoke('proactive:'+outboundId);throw error;}
+          }
+          const source=this.authorizeStoredMessage(args.message_id,principal.id,this.clock());
           if(params.name==='get_lark_choice_result')return toolResult(this.choices.result(source.id));
           if(!this.config.interaction?.enabled)throw new BridgeError('Interactive replies require the protected interaction policy');
           for(const choice of args.choices){if(choice.command&&(source.chat_type!=='p2p'||source.owner!==this.config.ownerOpenId))throw new BridgeError('Commands require the paired owner private chat',{code:-32012});if(choice.reminder){if(source.chat_type!=='p2p'||source.owner!==this.config.ownerOpenId)throw new BridgeError('Reminder controls require the paired owner private chat',{code:-32012});const current=this.outbox.call('get_lark_outbound',{outbound_id:choice.reminder.outbound_id});if(current.revision!==choice.reminder.expected_revision)throw new BridgeError('Reminder changed; refresh before offering controls',{code:-32013});}}
